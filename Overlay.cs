@@ -160,6 +160,9 @@ public sealed class TrayApp : ApplicationContext
         menu.Items.Add(hideFull);
         menu.Items.Add(hideCursor);
         menu.Items.Add(_pause);
+        var auto = new ToolStripMenuItem("Chạy cùng Windows") { Checked = Autostart.IsEnabled(), CheckOnClick = true };
+        auto.CheckedChanged += (_, _) => Autostart.Set(auto.Checked);
+        menu.Items.Add(auto);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Thoát", null, (_, _) => ExitThread());
         menu.Opening += (_, _) =>

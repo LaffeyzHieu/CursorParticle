@@ -12,6 +12,7 @@ static class Program
 
         if (args.Length > 0 && args[0] == "--selftest") return SelfTest.Run();
         if (args.Length > 1 && args[0] == "--snapshot") { Snapshot(args[1]); return 0; }
+        if (args.Length > 1 && args[0] == "--autostart") { Autostart.Set(args[1] == "on"); return 0; }
         if (args.Length > 1 && args[0] == "--snapshot-settings") { SnapshotSettings(args[1]); return 0; }
 
         using var single = new Mutex(true, @"Local\CursorParticles", out bool first);

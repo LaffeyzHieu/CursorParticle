@@ -11,7 +11,7 @@ App nhỏ chạy dưới khay hệ thống (Windows). Khi rê chuột, con trỏ
 
 ## Dùng
 
-- **Chuột phải** vào icon dưới khay để chọn kiểu particle, bật/tắt nhanh chế độ tự ẩn, tạm tắt hoặc thoát
+- **Chuột phải** vào icon dưới khay để chọn kiểu particle, bật/tắt nhanh chế độ tự ẩn, chạy cùng Windows, tạm tắt hoặc thoát
 - **Chuột trái** vào icon để tạm tắt hoặc bật lại
 - **Double-click** vào icon (hoặc chọn **Cài đặt…**) để mở cửa sổ cài đặt
 
@@ -30,7 +30,7 @@ Cần [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
 dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -o publish
 ```
 
-Ra một file `publish\CursorParticles.exe` (máy chạy cần .NET 8 Desktop Runtime).
+Ra một file `publish\CursorParticles.exe` (máy chạy cần .NET 8 Desktop Runtime). Để chạy cùng Windows thì bật **Chạy cùng Windows** trong menu tray, đừng copy file exe vào thư mục Startup.
 
 ## Cách hoạt động
 
@@ -48,3 +48,4 @@ Không hiện được trên game chạy fullscreen exclusive, màn hình UAC v�
 - `--selftest`: chạy kiểm tra logic, emoji có màu, click xuyên qua, tự ẩn, tốc độ vẽ
 - `--snapshot <file.png>`: vẽ thử vệt particle của cả 5 kiểu ra ảnh
 - `--snapshot-settings <file.png>`: vẽ cửa sổ cài đặt ra ảnh
+- `--autostart on|off`: bật/tắt chạy cùng Windows
