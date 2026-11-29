@@ -11,6 +11,7 @@ public sealed class AppSettings
     public Anim Animation { get; set; } = Anim.Fall;           // chuyển động
     public string Content { get; set; } = "⭐";                // emoji / chữ, cách nhau bằng dấu cách
     public string TextColor { get; set; } = "#FFFFFF";        // màu cho chữ (emoji giữ màu riêng)
+    public string GlowColor { get; set; } = "#CCFF66";        // màu đốm sáng (chuyển động Đốm sáng)
     public float Density { get; set; } = 1;     // số lượng
     public float Life { get; set; } = 1;        // thời gian sống
     public float Gravity { get; set; } = 1;     // tốc độ rơi
@@ -28,6 +29,12 @@ public sealed class AppSettings
     {
         get { try { return ColorTranslator.FromHtml(TextColor); } catch { return Color.White; } }
         set => TextColor = ColorTranslator.ToHtml(Color.FromArgb(value.R, value.G, value.B));
+    }
+
+    [JsonIgnore] public Color Glow
+    {
+        get { try { return ColorTranslator.FromHtml(GlowColor); } catch { return Color.FromArgb(0xCC, 0xFF, 0x66); } }
+        set => GlowColor = ColorTranslator.ToHtml(Color.FromArgb(value.R, value.G, value.B));
     }
 
     void MigrateLegacy()

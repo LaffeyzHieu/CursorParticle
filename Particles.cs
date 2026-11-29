@@ -2,8 +2,8 @@ using System.Globalization;
 
 namespace CursorParticles;
 
-/// <summary>How particles move. What they look like is separate (any emoji or text, see <see cref="Content"/>).</summary>
-public enum Anim { Rise, Twinkle, Fall, Comet }
+/// <summary>How particles move (Glow = drawn light motes instead of emoji, they blink like fireflies). What they look like is separate (any emoji or text, see <see cref="Content"/>).</summary>
+public enum Anim { Rise, Twinkle, Fall, Comet, Glow }
 
 public struct Particle
 {
@@ -14,6 +14,7 @@ public struct Particle
     public float Size;              // height in pixels (width = Size * aspect of its sprite)
     public float Rot, VRot;         // radians, radians/second
     public float Phase;             // random offset for twinkle/wobble
+    public float Freq;              // Glow: blink speed (radians/second)
 
     public readonly float T => Age / Life;  // 0..1 progress through its life
 }
@@ -78,6 +79,11 @@ public sealed class ParticleSystem
     public float GravityScale = 1f; // >1 = falling animations fall faster, 0 = they float
     public float SizeScale = 1f;
 
+    /// <summary>Glow motes have no content sprite; they pick one of a few tints of the glow color.</summary>
+    public const int GlowTints = 4;
+    /// <summary>A glow mote's soft halo is this many times wider than its bright core.</summary>
+    public const float HaloScale = 5f;
+
     /// <summary>Per content token: width/height, and where its head points (comet). Set by the owner.</summary>
     public float[] Aspects = { 1f };
     public float?[] HeadAngles = { null };
@@ -95,11 +101,11 @@ public sealed class ParticleSystem
         HeadAngles = tokens.Select(Content.HeadAngle).ToArray();
     }
 
-    float Aspect(int sprite) => Aspects.Length == 0 ? 1 : Aspects[sprite % Aspects.Length];
+    float Aspect(int sprite) => Anim == Anim.Glow || Aspects.Length == 0 ? 1 : Aspects[sprite % Aspects.Length];
 
     static float Spacing(Anim a) => a switch
     {
-        Anim.Rise => 9, Anim.Twinkle => 12, Anim.Fall => 20, _ => 34,
+        Anim.Rise => 9, Anim.Twinkle => 12, Anim.Fall => 20, Anim.Glow => 26, _ => 34,
     };
 
     /// <summary>The cursor moved from (x0,y0) to (x1,y1) during dt seconds.</summary>
@@ -113,7 +119,7 @@ public sealed class ParticleSystem
 
         float vx = dx / MathF.Max(dt, 0.001f), vy = dy / MathF.Max(dt, 0.001f);
         // Wide text particles need more room or they pile into a smear.
-        float avgAspect = Aspects.Length == 0 ? 1 : MathF.Max(1, Aspects.Average());
+        float avgAspect = Anim == Anim.Glow || Aspects.Length == 0 ? 1 : MathF.Max(1, Aspects.Average());
         float spacing = Spacing(Anim) * MathF.Sqrt(avgAspect) / MathF.Max(Density, 0.1f);
         _carry += dist;
         while (_carry >= spacing)
@@ -127,11 +133,13 @@ public sealed class ParticleSystem
 
     public void Spawn(float x, float y, float cvx, float cvy, int sprite = -1)
     {
-        if (Items.Count >= MaxParticles) Items.RemoveAt(0);   // drop the oldest
+        // Glow motes are 3 big soft draws each, and a sparse swarm looks better anyway: half the cap.
+        int cap = Anim == Anim.Glow ? MaxParticles / 2 : MaxParticles;
+        while (Items.Count >= cap) Items.RemoveAt(0);   // drop the oldest
         var p = new Particle
         {
             Anim = Anim, X = x + R(-4, 4), Y = y + R(-4, 4), Phase = R(0, MathF.Tau),
-            Sprite = sprite >= 0 ? sprite : _rng.Next(Math.Max(1, Aspects.Length)),
+            Sprite = sprite >= 0 ? sprite : _rng.Next(Anim == Anim.Glow ? GlowTints : Math.Max(1, Aspects.Length)),
         };
         switch (Anim)
         {
@@ -154,6 +162,13 @@ public sealed class ParticleSystem
             case Anim.Comet:    // flies backwards from the cursor's motion, falls, faces where it flies
                 p.Size = R(26, 36); p.Life = R(0.6f, 1.0f);
                 p.VX = -cvx * 0.12f + R(-60, 60); p.VY = -cvy * 0.12f + R(-60, 20);
+                break;
+            case Anim.Glow:     // light motes drifting lazily, each blinking at its own pace (fireflies)
+                p.Size = R(9, 15); p.Life = R(1.5f, 2.6f);
+                float ga = R(0, MathF.Tau), gs = R(12, 45);
+                p.VX = MathF.Cos(ga) * gs + cvx * 0.04f; p.VY = MathF.Sin(ga) * gs + cvy * 0.04f - 10;
+                p.Freq = R(3.5f, 7f);
+                p.X += R(-8, 8); p.Y += R(-8, 8);
                 break;
         }
         // Letters only fill ~half the line height, so words need a bigger box than emoji to be readable.
@@ -195,6 +210,14 @@ public sealed class ParticleSystem
                         ? MathF.Atan2(p.VY, p.VX) - h                       // ☄️ 🚀: point where it flies
                         : Math.Clamp(p.VX * 0.002f, -0.4f, 0.4f);           // others: just lean a bit
                     break;
+                case Anim.Glow:
+                    // Smooth wandering: two slow sine "winds" per mote, so each one meanders on its own path.
+                    float k = p.Age;
+                    p.VX += (MathF.Sin(p.Phase * 1.7f + k * 1.9f) * 70 + MathF.Sin(p.Phase * 3.1f + k * 4.3f) * 30) * dt;
+                    p.VY += (MathF.Cos(p.Phase * 2.3f + k * 1.6f) * 60 + MathF.Cos(p.Phase * 0.7f + k * 3.7f) * 25) * dt;
+                    p.VY += (18 * GravityScale - 26) * dt;                  // default: drifts slowly upward
+                    p.VX *= 1 - 1.2f * dt; p.VY *= 1 - 1.2f * dt;
+                    break;
             }
             p.X += p.VX * dt; p.Y += p.VY * dt; p.Rot += p.VRot * dt;
             Items[i] = p;
@@ -210,6 +233,7 @@ public sealed class ParticleSystem
             Anim.Rise => (1 - 0.75f * t) * (0.92f + 0.08f * MathF.Sin(p.Phase + p.Age * 30)),
             Anim.Twinkle => (0.55f + 0.5f * MathF.Abs(MathF.Sin(p.Phase + p.Age * 16))) * (1 - 0.4f * t),
             Anim.Fall => 1 - 0.35f * t,
+            Anim.Glow => MathF.Min(1, 0.4f + p.Age * 4) * (1 - 0.25f * t),
             _ => 1 - 0.3f * t,
         };
     }
@@ -219,9 +243,20 @@ public sealed class ParticleSystem
     {
         float t = p.T;
         float fadeIn = MathF.Min(1, p.Age / 0.05f);
-        float fadeStart = p.Anim == Anim.Rise ? 0.35f : 0.6f;
+        if (p.Anim == Anim.Glow) fadeIn = MathF.Min(1, p.Age / 0.2f);   // motes light up softly
+        float fadeStart = p.Anim switch { Anim.Rise => 0.35f, Anim.Glow => 0.7f, _ => 0.6f };
         float fadeOut = t < fadeStart ? 1 : 1 - (t - fadeStart) / (1 - fadeStart);
         return Math.Clamp(fadeIn * fadeOut, 0, 1);
+    }
+
+    /// <summary>
+    /// Glow motes: how lit up the mote is right now, 0..1. Mostly dim with short bright flashes,
+    /// like a firefly: a sine pushed through a high power so the peaks are sharp and the lows long.
+    /// </summary>
+    public static float Brightness(in Particle p)
+    {
+        float s = 0.5f + 0.5f * MathF.Sin(p.Phase + p.Age * p.Freq);
+        return 0.12f + 0.88f * s * s * s * s;
     }
 
     /// <summary>Screen rectangle that contains every particle (rounded out), or Empty.</summary>
@@ -231,7 +266,7 @@ public sealed class ParticleSystem
         float l = float.MaxValue, t = float.MaxValue, r = float.MinValue, b = float.MinValue;
         foreach (var p in Items)
         {
-            float hgt = p.Size * Scale(p), wid = hgt * Aspect(p.Sprite);
+            float hgt = p.Size * Scale(p) * (p.Anim == Anim.Glow ? HaloScale : 1), wid = hgt * Aspect(p.Sprite);
             // Rotated box fits in a circle of half its diagonal.
             float h = MathF.Sqrt(wid * wid + hgt * hgt) / 2 + 2;
             l = MathF.Min(l, p.X - h); t = MathF.Min(t, p.Y - h);

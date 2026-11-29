@@ -4,12 +4,13 @@ App nhỏ chạy dưới khay hệ thống (Windows). Khi rê chuột, con trỏ
 
 ![Các kiểu particle](docs/trails.png)
 
-4 kiểu chuyển động:
+5 kiểu chuyển động:
 
 - **Bay lên** (như lửa): bay lên, lắc lư rồi nhỏ dần và tắt
 - **Lấp lánh**: bắn ra tứ phía và nhấp nháy
 - **Rơi và xoay** (như ngôi sao): nảy lên một chút, xoay rồi rơi theo trọng lực
 - **Văng ra** (như sao chổi): văng ngược hướng rê chuột. ☄️ và 🚀 tự xoay đầu theo hướng bay, còn lại giữ gần thẳng đứng
+- **Đốm sáng** (lập lòe như đom đóm): không dùng emoji mà vẽ các đốm ánh sáng có quầng mờ và lõi trắng nóng. Đốm trôi lững lờ, mỗi đốm tối rồi lóe sáng theo nhịp riêng, chồng lên nhau thì sáng cộng dồn. Chọn màu sáng trong menu hoặc cài đặt
 
 Gõ nhiều emoji/chữ cách nhau bằng dấu cách thì mỗi particle sẽ lấy ngẫu nhiên một cái. Emoji giữ màu riêng, chữ dùng màu bạn chọn.
 

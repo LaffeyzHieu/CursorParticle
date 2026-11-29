@@ -13,7 +13,7 @@ static class Program
         if (args.Length > 0 && args[0] == "--selftest") return SelfTest.Run();
         if (args.Length > 1 && args[0] == "--snapshot") { Snapshot(args[1]); return 0; }
         if (args.Length > 1 && args[0] == "--autostart") { Autostart.Set(args[1] == "on"); return 0; }
-        if (args.Length > 1 && args[0] == "--snapshot-settings") { SnapshotSettings(args[1]); return 0; }
+        if (args.Length > 1 && args[0] == "--snapshot-settings") { SnapshotSettings(args[1], args.Length > 2 && args[2] == "glow"); return 0; }
 
         using var single = new Mutex(true, @"Local\CursorParticles", out bool first);
         if (!first) return 0;   // already running
@@ -29,9 +29,10 @@ static class Program
         {
             (Anim.Rise, "🔥", Color.White), (Anim.Twinkle, "✨", Color.White), (Anim.Fall, "⭐", Color.White),
             (Anim.Comet, "☄️", Color.White), (Anim.Fall, "💖 🌸 🍀", Color.White), (Anim.Twinkle, "hi ♥ xin chào", Color.FromArgb(255, 140, 190)),
+            (Anim.Glow, "", TrayApp.GlowColors[0].color), (Anim.Glow, "", TrayApp.GlowColors[1].color), (Anim.Glow, "", TrayApp.GlowColors[2].color),
         };
         using var r = new Renderer();
-        using var sheet = new Bitmap(W * 3, H * 2);
+        using var sheet = new Bitmap(W * 3, H * ((panels.Length + 2) / 3));
         using var g = Graphics.FromImage(sheet);
         g.Clear(Color.FromArgb(30, 30, 36));
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -42,13 +43,15 @@ static class Program
             int ox = (i % 3) * W, oy = (i / 3) * H;
             var (anim, content, color) = panels[i];
             r.SetContent(Content.Tokenize(content), color);
+            r.SetGlowColor(color);
             var ps = new ParticleSystem(seed: 42 + i) { Anim = anim };
             ps.SetContent(r.Tokens, r.Aspects);
             float px = 40, py = H / 2f;
             const float dt = 1 / 60f;
-            for (int f = 0; f < 50; f++)   // ~0.8s swipe left → right
+            int frames = anim == Anim.Glow ? 80 : 50;   // motes are slow: give them time to spread out
+            for (int f = 0; f < frames; f++)   // ~0.8s swipe left → right
             {
-                float nx = 40 + f * 8.6f, ny = H / 2f + MathF.Sin(f * 0.18f) * 70;
+                float nx = 40 + f * 8.6f * 50 / frames, ny = H / 2f + MathF.Sin(f * 0.18f) * 70;
                 ps.Move(px, py, nx, ny, dt);
                 ps.Update(dt);
                 px = nx; py = ny;
@@ -56,16 +59,18 @@ static class Program
             r.Render(ps, 0, 0, W, H);
             using (var layer = r.CopyToBitmap(W, H)) g.DrawImage(layer, ox, oy);
             DrawArrowCursor(g, ox + px, oy + py);
-            g.DrawString($"{anim}: \"{content}\"  ({ps.Items.Count} particles)", font, Brushes.Gray, ox + 10, oy + 8);
+            var what = anim == Anim.Glow ? ColorTranslator.ToHtml(color) : $"\"{content}\"";
+            g.DrawString($"{anim}: {what}  ({ps.Items.Count} particles)", font, Brushes.Gray, ox + 10, oy + 8);
             g.DrawRectangle(Pens.DimGray, ox, oy, W - 1, H - 1);
         }
         sheet.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 
-    static void SnapshotSettings(string path)
+    static void SnapshotSettings(string path, bool glow = false)
     {
         using var r = new Renderer();
         var s = new AppSettings { Animation = Anim.Fall, Content = "💖 🌸 hi", TextColor = "#FF8CBE", Density = 1.5f, Gravity = 0.6f, ExcludedApps = { "Client-Win64-Shipping.exe", "vlc.exe" } };
+        if (glow) s.Animation = Anim.Glow;
         using var f = new SettingsForm(s, () => "con trỏ đang bị ẩn (game / video)", r)
         { StartPosition = FormStartPosition.Manual, Location = new Point(-5000, -5000), ShowInTaskbar = false };
         f.Show();
@@ -102,6 +107,7 @@ static class SelfTest
             Logic();
             Tokens();
             Sprites();
+            Glow();
             Hiding();
             Window();
         }
@@ -215,6 +221,58 @@ static class SelfTest
         Check(reds > 30, $"text is drawn in the chosen color ({reds} red px)");
     }
 
+    /// <summary>Light motes: soft halo + hot core, blinking, drifting, light adding up.</summary>
+    static void Glow()
+    {
+        using var r = new Renderer();
+        Check(r.Additive, "Direct2D 1.1 available: overlapping motes add their light");
+        var green = TrayApp.GlowColors[0].color;
+        using var bmp = r.GlowBitmap(64, green);
+        var center = bmp.GetPixel(32, 32);
+        Check(center.A > 230 && center.R > 220 && center.G > 240 && center.B > 200, $"mote core is white-hot ({center})");
+        var mid = bmp.GetPixel(32 + 14, 32);
+        Check(mid.A > 20 && mid.A < 200 && mid.G > mid.B + 20, $"halo is soft and tinted ({mid})");
+        var edge = bmp.GetPixel(1, 32);
+        Check(edge.A < 10, $"halo fades to nothing at the edge ({edge.A})");
+        // Smooth falloff: alpha never jumps between neighbouring pixels (no hard "disc" edge).
+        int maxStep = 0;
+        for (int x = 46; x < 63; x++) maxStep = Math.Max(maxStep, Math.Abs(bmp.GetPixel(x, 32).A - bmp.GetPixel(x - 1, 32).A));
+        Check(maxStep < 25, $"halo falloff is smooth (max alpha step {maxStep})");
+
+        // Blinking: each mote goes dim and flashes bright, and not all in sync.
+        var ps = new ParticleSystem(seed: 11) { Anim = Anim.Glow };
+        ps.Move(0, 300, 300, 300, 0.2f);
+        var p0 = ps.Items[0];
+        float lo = 1, hi = 0;
+        for (int i = 0; i < 120; i++) { p0.Age = i / 60f; float b = ParticleSystem.Brightness(p0); lo = Math.Min(lo, b); hi = Math.Max(hi, b); }
+        Check(lo < 0.2f && hi > 0.9f, $"a mote blinks between dim and bright ({lo:F2}..{hi:F2})");
+        var now = ps.Items.Select(p => ParticleSystem.Brightness(p)).ToList();
+        Check(now.Max() - now.Min() > 0.3f, "motes blink out of sync");
+        Check(ps.Items.Select(p => p.Sprite).Distinct().Count() > 1, "motes use several tints");
+
+        // Motion: they wander around instead of flying in a straight line or falling.
+        var start = ps.Items.Select(p => (p.X, p.Y)).ToList();
+        for (int i = 0; i < 60; i++) ps.Update(1 / 60f);
+        var moved = ps.Items.Zip(start, (p, s) => MathF.Sqrt((p.X - s.X) * (p.X - s.X) + (p.Y - s.Y) * (p.Y - s.Y))).ToList();
+        Check(moved.Average() > 8 && moved.Average() < 120, $"motes drift lazily ({moved.Average():F0}px in 1s)");
+        Check(ps.Items.Average(p => p.Y) < 300, "motes float up a little by default");
+
+        // Rendering a swarm: additive light gets brighter where motes overlap.
+        var one = new ParticleSystem(seed: 1) { Anim = Anim.Glow };
+        one.Spawn(50, 50, 0, 0, sprite: 0);
+        var a = one.Items[0]; a.X = 50; a.Y = 50; a.Age = 0.5f; a.Phase = -a.Freq * 0.5f + MathF.PI / 2; one.Items[0] = a;   // peak
+        r.Render(one, 0, 0, 100, 100);
+        using (var single = r.CopyToBitmap(100, 100))
+        {
+            one.Items.Add(a);
+            r.Render(one, 0, 0, 100, 100);
+            using var two = r.CopyToBitmap(100, 100);
+            var s1 = single.GetPixel(50 + 10, 50); var s2 = two.GetPixel(50 + 10, 50);
+            Check(s1.A > 0 && s2.A > s1.A * 1.6, $"two motes on top of each other glow brighter ({s1.A} -> {s2.A})");
+        }
+        Check(new AppSettings { GlowColor = "#123456" }.Glow.ToArgb() == Color.FromArgb(0x12, 0x34, 0x56).ToArgb(), "glow color setting round-trips");
+    }
+
     static void Window()
     {
         using var ov = new OverlayWindow();
@@ -243,6 +301,14 @@ static class SelfTest
         for (int i = 0; i < N; i++) { ps.Update(0.001f); ov.Present(); }
         double ms = sw.Elapsed.TotalMilliseconds / N;
         Check(ms < 12, $"500 particles in {ps.Bounds().Width}x{ps.Bounds().Height}: {ms:F2} ms/frame (budget 12)");
+
+        ps.Items.Clear();
+        ps.Anim = Anim.Glow;
+        for (int i = 0; i < 600; i++) ps.Spawn(cx - 700 + i * 2.3f, cy + (i % 7) * 40 - 140, 0, 0);
+        sw.Restart();
+        for (int i = 0; i < N; i++) { ps.Update(1 / 60f); ov.Present(); }
+        ms = sw.Elapsed.TotalMilliseconds / N;
+        Check(ms < 12, $"{ps.Items.Count} glow motes (cap) in {ps.Bounds().Width}x{ps.Bounds().Height}: {ms:F2} ms/frame (budget 12)");
 
         ps.Items.Clear();
         ov.Present();

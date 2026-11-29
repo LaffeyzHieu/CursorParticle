@@ -58,7 +58,7 @@ public sealed class SettingsForm : Form
         anim.SelectedIndexChanged += (_, _) =>
         {
             var a = TrayApp.Anims[anim.SelectedIndex].anim;
-            if (_s.Animation != a) { _s.Animation = a; _s.NotifyChanged(); }
+            if (_s.Animation != a) { _s.Animation = a; _s.NotifyChanged(); Reload(); }
         };
         _reload.Add(() => anim.SelectedIndex = Array.FindIndex(TrayApp.Anims, x => x.anim == _s.Animation));
         Row("Chuyển động", anim);
@@ -85,6 +85,9 @@ public sealed class SettingsForm : Form
             if (dlg.ShowDialog(this) == DialogResult.OK) { _s.Color = dlg.Color; _s.NotifyChanged(); Reload(); }
         };
         _reload.Add(() => color.BackColor = _s.Color);
+        // Emoji/text rows and glow rows swap places depending on the motion. A TableLayoutPanel skips hidden
+        // cells and shifts the rest, so always hide/show whole rows (all 3 cells).
+        int emojiStart = grid.Controls.Count;
         Row("Particle", content, color);
 
         var hint = new Label
@@ -114,6 +117,38 @@ public sealed class SettingsForm : Form
             chips.Controls.Add(b);
         }
         grid.Controls.Add(new Label()); grid.Controls.Add(chips); grid.Controls.Add(new Label());
+        var emojiRows = grid.Controls.Cast<Control>().Skip(emojiStart).ToList();
+
+        // Glow motes: pick a light color instead of emoji/text.
+        var glowChips = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(300, 0), Margin = new Padding(0, 2, 0, 4) };
+        foreach (var (name, gc) in TrayApp.GlowColors)
+        {
+            var b = new Button { Image = renderer.GlowBitmap(26, gc), Size = new Size(38, 34), FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 4, 4), BackColor = Color.FromArgb(28, 28, 34) };
+            b.FlatAppearance.BorderColor = Color.Gainsboro;
+            tip.SetToolTip(b, name);
+            b.Click += (_, _) => { _s.Glow = gc; _s.NotifyChanged(); Reload(); };
+            _reload.Add(() => { b.FlatAppearance.BorderColor = gc.ToArgb() == _s.Glow.ToArgb() ? Color.DodgerBlue : Color.Gainsboro; b.FlatAppearance.BorderSize = gc.ToArgb() == _s.Glow.ToArgb() ? 2 : 1; });
+            glowChips.Controls.Add(b);
+        }
+        var glowCustom = new Button { Text = "Khác…", AutoSize = true, Height = 34, Margin = new Padding(0, 0, 4, 4) };
+        glowCustom.Click += (_, _) =>
+        {
+            using var dlg = new ColorDialog { Color = _s.Glow, FullOpen = true };
+            if (dlg.ShowDialog(this) == DialogResult.OK) { _s.Glow = dlg.Color; _s.NotifyChanged(); Reload(); }
+        };
+        glowChips.Controls.Add(glowCustom);
+        var glowLabel = new Label { Text = "Màu đốm sáng", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 12, 6) };
+        int glowStart = grid.Controls.Count;
+        grid.Controls.Add(glowLabel); grid.Controls.Add(glowChips); grid.Controls.Add(new Label());
+        var glowRows = grid.Controls.Cast<Control>().Skip(glowStart).ToList();
+
+        // Show only what matters for the chosen motion.
+        _reload.Add(() =>
+        {
+            bool glow = _s.Animation == Anim.Glow;
+            foreach (var c in emojiRows) c.Visible = !glow;
+            foreach (var c in glowRows) c.Visible = glow;
+        });
 
         Slider("Số lượng", 25, 300, () => _s.Density, v => _s.Density = v);
         Slider("Thời gian sống", 30, 300, () => _s.Life, v => _s.Life = v);
