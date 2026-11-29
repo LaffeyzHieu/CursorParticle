@@ -46,7 +46,9 @@ public sealed class OverlayWindow : NativeWindow, IDisposable
 
     void ApplySettings()
     {
-        Particles.Mode = Settings.Mode;
+        Particles.Anim = Settings.Animation;
+        Renderer.SetContent(Settings.Tokens, Settings.Color);           // no-op if unchanged
+        Particles.SetContent(Renderer.Tokens, Renderer.Aspects);
         Particles.Density = Settings.Density;
         Particles.LifeScale = Settings.Life;
         Particles.GravityScale = Settings.Gravity;
@@ -122,34 +124,51 @@ public sealed class TrayApp : ApplicationContext
     readonly AppSettings _settings = AppSettings.Load();
     readonly OverlayWindow _overlay;
     readonly NotifyIcon _tray = new();
-    readonly Dictionary<Mode, ToolStripMenuItem> _modeItems = new();
-    readonly Dictionary<Kind, Bitmap> _icons = new();
+    readonly Dictionary<Anim, ToolStripMenuItem> _animItems = new();
+    readonly ToolStripMenuItem _content = new("Particle");
     readonly ToolStripMenuItem _pause = new("Tạm tắt") { CheckOnClick = true };
     SettingsForm? _form;
+    string? _iconFor;
 
-    public static readonly (Mode mode, string label)[] Modes =
+    public static readonly (Anim anim, string label, string sample)[] Anims =
     {
-        (Mode.Fire, "Lửa"), (Mode.Sparkle, "Lấp lánh"), (Mode.Star, "Ngôi sao"),
-        (Mode.Comet, "Sao chổi"), (Mode.Mix, "Trộn tất cả"),
+        (Anim.Rise, "Bay lên", "như lửa"), (Anim.Twinkle, "Lấp lánh", "bắn ra rồi nhấp nháy"),
+        (Anim.Fall, "Rơi và xoay", "như ngôi sao"), (Anim.Comet, "Văng ra", "như sao chổi"),
     };
+
+    /// <summary>One-click particle choices (also shown as buttons in the settings window).</summary>
+    public static readonly string[] Presets = { "🔥", "✨", "⭐", "☄️", "💖", "🌸", "❄️", "🍀", "🎉", "💧", "🫧", "🍂" };
 
     public TrayApp()
     {
         _overlay = new OverlayWindow(_settings);
-        foreach (var k in Enum.GetValues<Kind>()) _icons[k] = _overlay.Renderer.SpriteBitmap(k, 32);
+        var r = _overlay.Renderer;
 
         var menu = new ContextMenuStrip();
         var settingsItem = new ToolStripMenuItem("Cài đặt…") { Font = new Font(menu.Font, FontStyle.Bold) };
         settingsItem.Click += (_, _) => ShowSettings();
         menu.Items.Add(settingsItem);
         menu.Items.Add(new ToolStripSeparator());
-        foreach (var (mode, label) in Modes)
+
+        menu.Items.Add(new ToolStripMenuItem("Chuyển động") { Enabled = false });
+        foreach (var (anim, label, _) in Anims)
         {
-            var item = new ToolStripMenuItem(label, mode == Mode.Mix ? null : _icons[(Kind)mode]);
-            item.Click += (_, _) => { _settings.Mode = mode; _settings.NotifyChanged(); };
-            _modeItems[mode] = item;
+            var item = new ToolStripMenuItem("    " + label);
+            item.Click += (_, _) => { _settings.Animation = anim; _settings.NotifyChanged(); };
+            _animItems[anim] = item;
             menu.Items.Add(item);
         }
+
+        // Particle ▸ presets + "Tự nhập…"
+        foreach (var p in Presets)
+        {
+            var item = new ToolStripMenuItem(p, r.TextBitmap(p, 32, Color.White)) { Tag = p };
+            item.Click += (_, _) => { _settings.Content = p; _settings.NotifyChanged(); };
+            _content.DropDownItems.Add(item);
+        }
+        _content.DropDownItems.Add(new ToolStripSeparator());
+        _content.DropDownItems.Add("Tự nhập emoji / chữ…", null, (_, _) => ShowSettings());
+        menu.Items.Add(_content);
         menu.Items.Add(new ToolStripSeparator());
 
         // Quick toggles, same values as in the settings window.
@@ -177,27 +196,37 @@ public sealed class TrayApp : ApplicationContext
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _pause.Checked = !_pause.Checked; };
         _tray.DoubleClick += (_, _) => ShowSettings();
 
-        _settings.Changed += SyncModeUi;
-        SyncModeUi();
+        _settings.Changed += SyncUi;
+        SyncUi();
         _overlay.Start();
     }
 
     void ShowSettings()
     {
         if (_form is { IsDisposed: false }) { _form.Activate(); return; }
-        _form = new SettingsForm(_settings, () => _overlay.HiddenReason, _icons);
+        _form = new SettingsForm(_settings, () => _overlay.HiddenReason, _overlay.Renderer);
         _form.Show();
     }
 
-    void SyncModeUi()
+    void SyncUi()
     {
-        var m = _settings.Mode;
-        foreach (var (mode, item) in _modeItems) item.Checked = mode == m;
-        var iconKind = m == Mode.Mix ? Kind.Sparkle : (Kind)m;
-        var old = _tray.Icon;
-        _tray.Icon = Icon.FromHandle(_icons[iconKind].GetHicon());
-        old?.Dispose();
-        _tray.Text = "Cursor Particles — " + Modes.First(x => x.mode == m).label;
+        foreach (var (anim, item) in _animItems) item.Checked = anim == _settings.Animation;
+        foreach (ToolStripItem i in _content.DropDownItems)
+            if (i is ToolStripMenuItem mi && mi.Tag is string p) mi.Checked = _settings.Content.Trim() == p;
+        _content.Text = "Particle:  " + (_settings.Content.Length > 24 ? _settings.Content[..24] + "…" : _settings.Content);
+
+        // Tray icon = first particle token (only re-render when it changes).
+        var first = _settings.Tokens[0];
+        if (first != _iconFor)
+        {
+            _iconFor = first;
+            using var bmp = _overlay.Renderer.TextBitmap(first, 32);
+            var old = _tray.Icon;
+            _tray.Icon = Icon.FromHandle(bmp.GetHicon());
+            old?.Dispose();
+        }
+        var t = $"Cursor Particles — {Anims.First(x => x.anim == _settings.Animation).label}: {_settings.Content}";
+        _tray.Text = t.Length > 63 ? t[..63] : t;   // NotifyIcon text limit
     }
 
     protected override void ExitThreadCore()

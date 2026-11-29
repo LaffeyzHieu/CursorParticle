@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CursorParticles;
 
 /// <summary>Everything the user can change. Saved as settings.json (like SharedPreferences).</summary>
 public sealed class AppSettings
 {
-    public Mode Mode { get; set; } = Mode.Mix;
+    public Anim Animation { get; set; } = Anim.Fall;           // chuyển động
+    public string Content { get; set; } = "⭐";                // emoji / chữ, cách nhau bằng dấu cách
+    public string TextColor { get; set; } = "#FFFFFF";        // màu cho chữ (emoji giữ màu riêng)
     public float Density { get; set; } = 1;     // số lượng
     public float Life { get; set; } = 1;        // thời gian sống
     public float Gravity { get; set; } = 1;     // tốc độ rơi
@@ -15,6 +18,27 @@ public sealed class AppSettings
     public bool HideWhenFullscreen { get; set; } = true;
     public bool HideWhenCursorHidden { get; set; } = true;
     public List<string> ExcludedApps { get; set; } = new();   // "game.exe", compared case-insensitively
+
+    /// <summary>v1/v2 stored one "Mode" (Fire/Sparkle/Star/Comet/Mix) that was both motion and emoji.</summary>
+    [JsonPropertyName("Mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LegacyMode { get; set; }
+
+    [JsonIgnore] public List<string> Tokens => CursorParticles.Content.Tokenize(Content) is { Count: > 0 } t ? t : new() { "⭐" };
+    [JsonIgnore] public Color Color
+    {
+        get { try { return ColorTranslator.FromHtml(TextColor); } catch { return Color.White; } }
+        set => TextColor = ColorTranslator.ToHtml(Color.FromArgb(value.R, value.G, value.B));
+    }
+
+    void MigrateLegacy()
+    {
+        if (LegacyMode is not int m) return;
+        (Animation, Content) = m switch
+        {
+            0 => (Anim.Rise, "🔥"), 1 => (Anim.Twinkle, "✨"), 3 => (Anim.Comet, "☄️"), _ => (Anim.Fall, "⭐"),
+        };
+        LegacyMode = null;
+    }
 
     public event Action? Changed;
     public void NotifyChanged() { Save(); Changed?.Invoke(); }
@@ -29,10 +53,20 @@ public sealed class AppSettings
     {
         try
         {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
-            // v1 only stored the mode
+            if (File.Exists(FilePath))
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
+                s.MigrateLegacy();
+                return s;
+            }
+            // v1 only stored the mode name in mode.txt
             var old = Path.Combine(Dir, "mode.txt");
-            if (File.Exists(old)) return new AppSettings { Mode = Enum.Parse<Mode>(File.ReadAllText(old).Trim()) };
+            if (File.Exists(old))
+            {
+                var s = new AppSettings { LegacyMode = Array.IndexOf(new[] { "Fire", "Sparkle", "Star", "Comet", "Mix" }, File.ReadAllText(old).Trim()) };
+                s.MigrateLegacy();
+                return s;
+            }
         }
         catch { }
         return new AppSettings();

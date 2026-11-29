@@ -12,7 +12,7 @@ public sealed class SettingsForm : Form
     readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = 300 };
     readonly List<Action> _reload = new();
 
-    public SettingsForm(AppSettings settings, Func<string?> hiddenReason, IReadOnlyDictionary<Kind, Bitmap> icons)
+    public SettingsForm(AppSettings settings, Func<string?> hiddenReason, Renderer renderer)
     {
         _s = settings;
         _hiddenReason = hiddenReason;
@@ -26,14 +26,14 @@ public sealed class SettingsForm : Form
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         BackColor = Color.White;
-        Icon = Icon.FromHandle(icons[Kind.Sparkle].GetHicon());
+        using (var ic = renderer.TextBitmap("✨", 32, Color.White)) Icon = Icon.FromHandle(ic.GetHicon());
 
         var grid = new TableLayoutPanel
         {
             ColumnCount = 3, AutoSize = true, Padding = new Padding(18, 12, 18, 14), Dock = DockStyle.Fill,
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
         Controls.Add(grid);
 
@@ -53,15 +53,67 @@ public sealed class SettingsForm : Form
 
         // ---- Hiệu ứng ----
         Section("Hiệu ứng");
-        var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        foreach (var (_, label) in TrayApp.Modes) mode.Items.Add(label);
-        mode.SelectedIndexChanged += (_, _) =>
+        var anim = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        foreach (var (_, label, sample) in TrayApp.Anims) anim.Items.Add($"{label}  ({sample})");
+        anim.SelectedIndexChanged += (_, _) =>
         {
-            var m = TrayApp.Modes[mode.SelectedIndex].mode;
-            if (_s.Mode != m) { _s.Mode = m; _s.NotifyChanged(); }
+            var a = TrayApp.Anims[anim.SelectedIndex].anim;
+            if (_s.Animation != a) { _s.Animation = a; _s.NotifyChanged(); }
         };
-        _reload.Add(() => mode.SelectedIndex = Array.FindIndex(TrayApp.Modes, x => x.mode == _s.Mode));
-        Row("Kiểu", mode);
+        _reload.Add(() => anim.SelectedIndex = Array.FindIndex(TrayApp.Anims, x => x.anim == _s.Animation));
+        Row("Chuyển động", anim);
+
+        // Particle content: free text, applied after a short pause in typing.
+        var content = new TextBox { Font = new Font("Segoe UI Emoji", 11f) };
+        var typing = new System.Windows.Forms.Timer { Interval = 350 };
+        typing.Tick += (_, _) =>
+        {
+            typing.Stop();
+            if (content.Text.Trim().Length > 0 && content.Text != _s.Content) { _s.Content = content.Text; _s.NotifyChanged(); }
+        };
+        content.TextChanged += (_, _) => { typing.Stop(); typing.Start(); };
+        Disposed += (_, _) => typing.Dispose();
+        _reload.Add(() => { if (content.Text != _s.Content) content.Text = _s.Content; });
+
+        var color = new Button { Width = 34, Height = 26, FlatStyle = FlatStyle.Flat, Anchor = AnchorStyles.Left };
+        color.FlatAppearance.BorderColor = Color.Silver;
+        var tip = new ToolTip();
+        tip.SetToolTip(color, "Màu chữ (emoji giữ màu riêng)");
+        color.Click += (_, _) =>
+        {
+            using var dlg = new ColorDialog { Color = _s.Color, FullOpen = true };
+            if (dlg.ShowDialog(this) == DialogResult.OK) { _s.Color = dlg.Color; _s.NotifyChanged(); Reload(); }
+        };
+        _reload.Add(() => color.BackColor = _s.Color);
+        Row("Particle", content, color);
+
+        var hint = new Label
+        {
+            Text = "Gõ emoji hoặc chữ, cách nhau bằng dấu cách (Win + . mở bảng emoji). Ô màu bên phải là màu chữ.",
+            AutoSize = true, MaximumSize = new Size(300, 0), ForeColor = Color.Gray, Margin = new Padding(0, 0, 0, 4),
+        };
+        grid.Controls.Add(new Label()); grid.Controls.Add(hint); grid.Controls.Add(new Label());
+
+        // Preset chips: click to add/remove one emoji.
+        var chips = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(300, 0), Margin = new Padding(0, 0, 0, 4) };
+        foreach (var p in TrayApp.Presets)
+        {
+            var b = new Button { Image = renderer.TextBitmap(p, 22, Color.White), Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 4, 4) };
+            b.FlatAppearance.BorderColor = Color.Gainsboro;
+            tip.SetToolTip(b, "Thêm / bỏ " + p);
+            b.Click += (_, _) =>
+            {
+                var tokens = Content.Tokenize(_s.Content);
+                if (!tokens.Remove(p)) tokens.Add(p);
+                if (tokens.Count == 0) return;   // keep at least one
+                _s.Content = string.Join(" ", tokens);
+                _s.NotifyChanged();
+                Reload();
+            };
+            _reload.Add(() => b.BackColor = Content.Tokenize(_s.Content).Contains(p) ? Color.FromArgb(225, 236, 252) : Color.White);
+            chips.Controls.Add(b);
+        }
+        grid.Controls.Add(new Label()); grid.Controls.Add(chips); grid.Controls.Add(new Label());
 
         Slider("Số lượng", 25, 300, () => _s.Density, v => _s.Density = v);
         Slider("Thời gian sống", 30, 300, () => _s.Life, v => _s.Life = v);

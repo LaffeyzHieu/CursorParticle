@@ -1,20 +1,67 @@
+using System.Globalization;
+
 namespace CursorParticles;
 
-public enum Kind { Fire, Sparkle, Star, Comet }
-
-/// <summary>Which emoji the trail spawns. Mix = random per particle.</summary>
-public enum Mode { Fire, Sparkle, Star, Comet, Mix }
+/// <summary>How particles move. What they look like is separate (any emoji or text, see <see cref="Content"/>).</summary>
+public enum Anim { Rise, Twinkle, Fall, Comet }
 
 public struct Particle
 {
-    public Kind Kind;
+    public Anim Anim;
+    public int Sprite;              // index into the content tokens
     public float X, Y, VX, VY;      // pixels, pixels/second (screen coords, y points down)
     public float Age, Life;         // seconds
-    public float Size;              // pixels
+    public float Size;              // height in pixels (width = Size * aspect of its sprite)
     public float Rot, VRot;         // radians, radians/second
     public float Phase;             // random offset for twinkle/wobble
 
     public readonly float T => Age / Life;  // 0..1 progress through its life
+}
+
+/// <summary>Turns what the user typed into particle tokens.</summary>
+public static class Content
+{
+    public const int MaxTokens = 24;
+
+    /// <summary>
+    /// "🔥 ✨ hello" → ["🔥", "✨", "hello"]. Runs of emoji without spaces are split per emoji
+    /// ("💖🌸" → 2 particles); words with letters/digits stay whole.
+    /// </summary>
+    public static List<string> Tokenize(string? text)
+    {
+        var list = new List<string>();
+        foreach (var word in (text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (word.Any(char.IsLetterOrDigit)) list.Add(Truncate(word, 20));
+            else
+            {
+                var e = StringInfo.GetTextElementEnumerator(word);   // keeps 👨‍👩‍👧 / ☄️ together
+                while (e.MoveNext()) list.Add((string)e.Current);
+            }
+            if (list.Count >= MaxTokens) break;
+        }
+        if (list.Count > MaxTokens) list.RemoveRange(MaxTokens, list.Count - MaxTokens);
+        return list;
+    }
+
+    static string Truncate(string s, int maxElements)
+    {
+        var si = new StringInfo(s);
+        return si.LengthInTextElements <= maxElements ? s : si.SubstringByTextElements(0, maxElements);
+    }
+
+    /// <summary>
+    /// Some emoji are drawn "pointing" somewhere; the comet animation turns them to face where they fly.
+    /// Angle (radians, screen coords) of where the glyph's head points; null = keep it upright.
+    /// </summary>
+    public static float? HeadAngle(string token) => token.TrimEnd('️') switch
+    {
+        "☄" => 3 * MathF.PI / 4,       // head bottom-left
+        "🚀" => -MathF.PI / 4,          // nose top-right
+        "✈" => -MathF.PI / 4,
+        "🛸" or "🌠" => MathF.PI * 0.8f,
+        _ => null,
+    };
 }
 
 /// <summary>
@@ -24,12 +71,16 @@ public struct Particle
 public sealed class ParticleSystem
 {
     public readonly List<Particle> Items = new();
-    public Mode Mode = Mode.Mix;
+    public Anim Anim = Anim.Fall;
     public int MaxParticles = 500;
     public float Density = 1f;      // >1 = more particles per pixel moved
     public float LifeScale = 1f;    // >1 = particles live longer
-    public float GravityScale = 1f; // >1 = stars/comets fall faster, 0 = they float
+    public float GravityScale = 1f; // >1 = falling animations fall faster, 0 = they float
     public float SizeScale = 1f;
+
+    /// <summary>Per content token: width/height, and where its head points (comet). Set by the owner.</summary>
+    public float[] Aspects = { 1f };
+    public float?[] HeadAngles = { null };
 
     readonly Random _rng;
     float _carry;                   // distance moved since the last spawn
@@ -38,16 +89,17 @@ public sealed class ParticleSystem
 
     float R(float a, float b) => a + (float)_rng.NextDouble() * (b - a);
 
-    static float Spacing(Mode m) => m switch
+    public void SetContent(IReadOnlyList<string> tokens, IReadOnlyList<float> aspects)
     {
-        Mode.Fire => 9, Mode.Sparkle => 12, Mode.Star => 20, Mode.Comet => 34, _ => 13,
-    };
+        Aspects = aspects.ToArray();
+        HeadAngles = tokens.Select(Content.HeadAngle).ToArray();
+    }
 
-    Kind PickKind() => Mode switch
+    float Aspect(int sprite) => Aspects.Length == 0 ? 1 : Aspects[sprite % Aspects.Length];
+
+    static float Spacing(Anim a) => a switch
     {
-        Mode.Fire => Kind.Fire, Mode.Sparkle => Kind.Sparkle, Mode.Star => Kind.Star, Mode.Comet => Kind.Comet,
-        // Mix: comets are big, keep them rarer
-        _ => _rng.Next(10) switch { < 3 => Kind.Fire, < 6 => Kind.Sparkle, < 9 => Kind.Star, _ => Kind.Comet },
+        Anim.Rise => 9, Anim.Twinkle => 12, Anim.Fall => 20, _ => 34,
     };
 
     /// <summary>The cursor moved from (x0,y0) to (x1,y1) during dt seconds.</summary>
@@ -60,44 +112,54 @@ public sealed class ParticleSystem
         if (dist > 600) { _carry = 0; return; }
 
         float vx = dx / MathF.Max(dt, 0.001f), vy = dy / MathF.Max(dt, 0.001f);
-        float spacing = Spacing(Mode) / MathF.Max(Density, 0.1f);
+        // Wide text particles need more room or they pile into a smear.
+        float avgAspect = Aspects.Length == 0 ? 1 : MathF.Max(1, Aspects.Average());
+        float spacing = Spacing(Anim) * MathF.Sqrt(avgAspect) / MathF.Max(Density, 0.1f);
         _carry += dist;
         while (_carry >= spacing)
         {
             _carry -= spacing;
             float f = 1 - _carry / dist;            // position along this segment
             if (f < 0) f = 0;
-            Spawn(PickKind(), x0 + dx * f, y0 + dy * f, vx, vy);
+            Spawn(x0 + dx * f, y0 + dy * f, vx, vy);
         }
     }
 
-    public void Spawn(Kind k, float x, float y, float cvx, float cvy)
+    public void Spawn(float x, float y, float cvx, float cvy, int sprite = -1)
     {
         if (Items.Count >= MaxParticles) Items.RemoveAt(0);   // drop the oldest
-        var p = new Particle { Kind = k, X = x + R(-4, 4), Y = y + R(-4, 4), Phase = R(0, MathF.Tau) };
-        switch (k)
+        var p = new Particle
         {
-            case Kind.Fire:     // rises and shrinks, a bit of the cursor's momentum
+            Anim = Anim, X = x + R(-4, 4), Y = y + R(-4, 4), Phase = R(0, MathF.Tau),
+            Sprite = sprite >= 0 ? sprite : _rng.Next(Math.Max(1, Aspects.Length)),
+        };
+        switch (Anim)
+        {
+            case Anim.Rise:     // rises and shrinks, a bit of the cursor's momentum (fire)
                 p.Size = R(22, 34); p.Life = R(0.45f, 0.8f);
                 p.VX = R(-25, 25) - cvx * 0.04f; p.VY = R(-120, -50);
                 p.Rot = R(-0.25f, 0.25f);
                 break;
-            case Kind.Sparkle:  // pops out in a random direction, twinkles
+            case Anim.Twinkle:  // pops out in a random direction, twinkles (sparkles)
                 p.Size = R(14, 26); p.Life = R(0.4f, 0.75f);
                 float a = R(0, MathF.Tau), s = R(20, 70);
                 p.VX = MathF.Cos(a) * s; p.VY = MathF.Sin(a) * s;
                 p.Rot = R(-0.4f, 0.4f);
                 break;
-            case Kind.Star:     // hops up a little, then falls with gravity, spinning
+            case Anim.Fall:     // hops up a little, then falls with gravity, spinning (stars)
                 p.Size = R(18, 30); p.Life = R(0.9f, 1.4f);
                 p.VX = R(-70, 70) + cvx * 0.08f; p.VY = R(-160, -40);
                 p.Rot = R(0, MathF.Tau); p.VRot = R(-5, 5);
                 break;
-            case Kind.Comet:    // flies backwards from the cursor's motion, falls, points where it flies
+            case Anim.Comet:    // flies backwards from the cursor's motion, falls, faces where it flies
                 p.Size = R(26, 36); p.Life = R(0.6f, 1.0f);
                 p.VX = -cvx * 0.12f + R(-60, 60); p.VY = -cvy * 0.12f + R(-60, 20);
                 break;
         }
+        // Letters only fill ~half the line height, so words need a bigger box than emoji to be readable.
+        float aspect = Aspect(p.Sprite);
+        if (aspect > 1.3f) p.Size *= 1.35f;
+        if (aspect > 1.3f && Anim == Anim.Fall) p.VRot *= 0.35f;   // long words spinning fast are unreadable
         p.Size *= SizeScale;
         p.Life *= LifeScale;
         Items.Add(p);
@@ -110,26 +172,28 @@ public sealed class ParticleSystem
             var p = Items[i];
             p.Age += dt;
             if (p.Age >= p.Life) { Items.RemoveAt(i); continue; }
-            switch (p.Kind)
+            switch (p.Anim)
             {
-                case Kind.Fire:
+                case Anim.Rise:
                     p.VY -= 140 * dt;                                       // hot air goes up
                     p.VX += MathF.Sin(p.Phase + p.Age * 14) * 160 * dt;     // flicker side to side
                     p.VX *= 1 - 2.5f * dt;
                     break;
-                case Kind.Sparkle:
+                case Anim.Twinkle:
                     p.VX *= 1 - 3.5f * dt; p.VY *= 1 - 3.5f * dt;          // strong drag
                     p.VY += 25 * GravityScale * dt;
                     break;
-                case Kind.Star:
+                case Anim.Fall:
                     p.VY += 520 * GravityScale * dt;                        // gravity
                     p.VX *= 1 - 0.8f * dt;
                     break;
-                case Kind.Comet:
+                case Anim.Comet:
                     p.VY += 260 * GravityScale * dt;
                     p.VX *= 1 - 0.6f * dt;
-                    // The ☄️ glyph's head points down-left (135°), so rotate it to face its velocity.
-                    p.Rot = MathF.Atan2(p.VY, p.VX) - 3 * MathF.PI / 4;
+                    var head = HeadAngles.Length == 0 ? null : HeadAngles[p.Sprite % HeadAngles.Length];
+                    p.Rot = head is float h
+                        ? MathF.Atan2(p.VY, p.VX) - h                       // ☄️ 🚀: point where it flies
+                        : Math.Clamp(p.VX * 0.002f, -0.4f, 0.4f);           // others: just lean a bit
                     break;
             }
             p.X += p.VX * dt; p.Y += p.VY * dt; p.Rot += p.VRot * dt;
@@ -141,11 +205,11 @@ public sealed class ParticleSystem
     public static float Scale(in Particle p)
     {
         float t = p.T;
-        return p.Kind switch
+        return p.Anim switch
         {
-            Kind.Fire => (1 - 0.75f * t) * (0.92f + 0.08f * MathF.Sin(p.Phase + p.Age * 30)),
-            Kind.Sparkle => (0.55f + 0.5f * MathF.Abs(MathF.Sin(p.Phase + p.Age * 16))) * (1 - 0.4f * t),
-            Kind.Star => 1 - 0.35f * t,
+            Anim.Rise => (1 - 0.75f * t) * (0.92f + 0.08f * MathF.Sin(p.Phase + p.Age * 30)),
+            Anim.Twinkle => (0.55f + 0.5f * MathF.Abs(MathF.Sin(p.Phase + p.Age * 16))) * (1 - 0.4f * t),
+            Anim.Fall => 1 - 0.35f * t,
             _ => 1 - 0.3f * t,
         };
     }
@@ -155,7 +219,7 @@ public sealed class ParticleSystem
     {
         float t = p.T;
         float fadeIn = MathF.Min(1, p.Age / 0.05f);
-        float fadeStart = p.Kind == Kind.Fire ? 0.35f : 0.6f;
+        float fadeStart = p.Anim == Anim.Rise ? 0.35f : 0.6f;
         float fadeOut = t < fadeStart ? 1 : 1 - (t - fadeStart) / (1 - fadeStart);
         return Math.Clamp(fadeIn * fadeOut, 0, 1);
     }
@@ -167,7 +231,9 @@ public sealed class ParticleSystem
         float l = float.MaxValue, t = float.MaxValue, r = float.MinValue, b = float.MinValue;
         foreach (var p in Items)
         {
-            float h = p.Size * Scale(p) * 0.75f + 2;   // half-size incl. rotation (√2/2 ≈ 0.71)
+            float hgt = p.Size * Scale(p), wid = hgt * Aspect(p.Sprite);
+            // Rotated box fits in a circle of half its diagonal.
+            float h = MathF.Sqrt(wid * wid + hgt * hgt) / 2 + 2;
             l = MathF.Min(l, p.X - h); t = MathF.Min(t, p.Y - h);
             r = MathF.Max(r, p.X + h); b = MathF.Max(b, p.Y + h);
         }
